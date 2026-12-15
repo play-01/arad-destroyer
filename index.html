@@ -386,6 +386,7 @@
 
   <script src="./assets/pbr_pack.js"></script>
   <script src="./assets/weapon_sprites.js"></script>
+  <script src="./assets/voice_pack.js"></script>
 
   <script type="importmap">
     {
@@ -2338,6 +2339,62 @@
       thunder() { playNoise(0.65, 3400, 140, 0.34); playTone('sawtooth', 420, 55, 0.38, 0.2); },
       satellite() { playTone('sawtooth', 920, 200, 2.5, 0.22); playNoise(2.5, 2800, 150, 0.32); }
     };
+
+    // =========================================================================
+    // 7-B. ★ 원작 남런처 스킬 보이스 엔진 (voice_pack.js 제로-레이턴시 재생!) ★
+    // =========================================================================
+    const VOICE_PACK = window.ARAD_VOICE_PACK || {};
+    const voiceBuffers = {};
+    const voiceHtmlFallback = {};
+    let voicesDecoded = false, currentVoiceNode = null, currentVoiceEl = null;
+    let lastFlameVoiceAt = -10, flameVoiceToggle = 0;
+
+    Object.keys(VOICE_PACK).forEach((k) => {
+      const a = new Audio(VOICE_PACK[k]);
+      a.preload = 'auto'; a.volume = 0.92;
+      voiceHtmlFallback[k] = a;
+    });
+
+    function decodeVoicesIfNeeded() {
+      if (voicesDecoded || !audioCtx) return;
+      voicesDecoded = true;
+      Object.entries(VOICE_PACK).forEach(([k, dataUri]) => {
+        try {
+          const b64 = dataUri.split(',')[1];
+          const bin = atob(b64), len = bin.length, bytes = new Uint8Array(len);
+          for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+          audioCtx.decodeAudioData(bytes.buffer.slice(0), (buf) => { voiceBuffers[k] = buf; }, () => {});
+        } catch (e) {}
+      });
+    }
+
+    function stopCurrentVoice() {
+      if (currentVoiceNode) { try { currentVoiceNode.stop(); } catch (e) {} currentVoiceNode = null; }
+      if (currentVoiceEl) { try { currentVoiceEl.pause(); currentVoiceEl.currentTime = 0; } catch (e) {} currentVoiceEl = null; }
+    }
+
+    function playVoice(key, vol = 0.94, allowInterrupt = true) {
+      if (!audioOn || !VOICE_PACK[key]) return;
+      const ctx = ensureAudio();
+      decodeVoicesIfNeeded();
+      if (allowInterrupt) stopCurrentVoice();
+      if (ctx && voiceBuffers[key]) {
+        const src = ctx.createBufferSource();
+        src.buffer = voiceBuffers[key];
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(vol, ctx.currentTime);
+        src.connect(g).connect(ctx.destination);
+        src.onended = () => { if (currentVoiceNode === src) currentVoiceNode = null; };
+        currentVoiceNode = src;
+        src.start(0);
+      } else if (voiceHtmlFallback[key]) {
+        const el = voiceHtmlFallback[key];
+        el.volume = Math.min(1, vol);
+        el.currentTime = 0;
+        currentVoiceEl = el;
+        el.play().catch(() => {});
+      }
+    }
     function updateChargeSound(charging, ratio) {
       if (!audioOn) return;
       if (charging) {
@@ -2447,7 +2504,7 @@
 
     function fireLaserBeam(chargeRatio) {
       const nowSec = performance.now() / 1000; lastFireBySkill[1] = nowSec; const isFull = chargeRatio >= 0.55;
-      SFX.laser(isFull); vmRecoil = isFull ? 0.5 : 0.26; shakePower = Math.max(shakePower, isFull ? 1.35 : 0.6); updateAimPoint(true);
+      SFX.laser(isFull); if (isFull) playVoice('laser_fire', 0.96); vmRecoil = isFull ? 0.5 : 0.26; shakePower = Math.max(shakePower, isFull ? 1.35 : 0.6); updateAimPoint(true);
       const muzzle = getMuzzleWorldPos(), dir = currentAimPoint.clone().sub(muzzle).normalize();
       const startPos = muzzle.clone().addScaledVector(dir, 0.9), endPos = startPos.clone().addScaledVector(dir, 175), g = new THREE.Group();
       if (isFull) {
@@ -2553,7 +2610,13 @@
       const s = SKILLS[currentSkill]; if (nowSec - lastFireBySkill[currentSkill] < s.cooldown) return;
       lastFireBySkill[currentSkill] = nowSec; updateAimPoint(true);
       const aimCopy = currentAimPoint.clone(), muzzle = getMuzzleWorldPos(), dir = aimCopy.clone().sub(muzzle).normalize();
-      if (s.isSnap) { isSnapping = true; snapProgress = 0.001; const skillIdx = currentSkill; setTimeout(() => { SFX.snap(); if (skillIdx === 3) launchQuantumBomb(aimCopy); else if (skillIdx === 4) launchSatelliteBeam(aimCopy); }, 160); return; }
+      if (s.isSnap) {
+        isSnapping = true; snapProgress = 0.001; const skillIdx = currentSkill;
+        if (skillIdx === 3) playVoice('quantum', 0.96);
+        else if (skillIdx === 4) playVoice('satellite', 0.98);
+        setTimeout(() => { SFX.snap(); if (skillIdx === 3) launchQuantumBomb(aimCopy); else if (skillIdx === 4) launchSatelliteBeam(aimCopy); }, 160);
+        return;
+      }
       vmRecoil = Math.max(vmRecoil, currentSkill === 0 ? 0.12 : 0.16);
       if (currentSkill === 0) {
         SFX.gatling(); shakePower = Math.max(shakePower, 0.12); gatlingSpinSpeed = 30; spawnShellCasing();
@@ -2564,6 +2627,10 @@
         projectiles.push({ type: 'gatling', mesh: tracer, vx: bDir.x * 165, vy: bDir.y * 165, vz: bDir.z * 165, gravity: 0, life: 1.4 });
       } else if (currentSkill === 2) {
         SFX.flame(); shakePower = Math.max(shakePower, 0.08);
+        if (nowSec - lastFlameVoiceAt > 2.35) {
+          lastFlameVoiceAt = nowSec;
+          playVoice(flameVoiceToggle++ % 2 === 0 ? 'flame_1' : 'flame_2', 0.88);
+        }
         const dist = Math.min(44, muzzle.distanceTo(aimCopy)), hitPos = muzzle.clone().addScaledVector(dir, dist);
         for (let k = 0; k < 4; k++) {
           const isCore = k === 0, spread = isCore ? 0.025 : 0.09;
@@ -2837,7 +2904,7 @@
         isFiring = true;
         if (SKILLS[currentSkill].chargeable) {
           const nowSec = performance.now() / 1000;
-          if (nowSec - lastFireBySkill[1] >= SKILLS[1].cooldown) { isChargingLaser = true; laserCharge = 0; chargeWrap.classList.add('show'); }
+          if (nowSec - lastFireBySkill[1] >= SKILLS[1].cooldown) { isChargingLaser = true; laserCharge = 0; chargeWrap.classList.add('show'); playVoice('laser_charge', 0.94); }
         } else castSkill(performance.now() / 1000);
       } else if (e.button === 2) { isRightDrag = true; lastMX = e.clientX; lastMY = e.clientY; }
     });
@@ -2874,7 +2941,7 @@
     document.getElementById('btn-w-rain').addEventListener('click', () => applyWeatherPreset('rain'));
     document.getElementById('btn-slow').addEventListener('click', (e) => { slowMo = !slowMo; e.target.classList.toggle('active', slowMo); });
     document.getElementById('btn-reset').addEventListener('click', buildHendonMyre);
-    document.getElementById('btn-audio').addEventListener('click', (e) => { audioOn = !audioOn; e.target.textContent = audioOn ? '🔊 효과음' : '🔇 음소거'; if (!audioOn) updateChargeSound(false, 0); });
+    document.getElementById('btn-audio').addEventListener('click', (e) => { audioOn = !audioOn; e.target.textContent = audioOn ? '🔊 효과음' : '🔇 음소거'; if (!audioOn) { updateChargeSound(false, 0); stopCurrentVoice(); } });
 
     // =========================================================================
     // 9-B. ★ 공식 유튜브 BGM 플레이어 ([DNF] (구) 헨돈마이어 · sWiho5PYR_M) ★
